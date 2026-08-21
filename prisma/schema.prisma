@@ -1,0 +1,126 @@
+// Personal Budgeting App — data model
+// SQLite for zero-config local/single-user deployment. Swap `datasource.url`
+// to a Postgres connection string later without touching the models.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum AccountType {
+  FUND
+  BILLS
+  SAVINGS
+}
+
+// One row per connected bank account. type maps a real Plaid account to the
+// app's three virtual buckets (Fund / Bills / Savings).
+model Account {
+  id                   String   @id @default(cuid())
+  type                 AccountType @unique
+  name                 String
+  mask                 String?
+  plaidAccountId       String?  @unique
+  plaidItemId          String?
+  currentBalanceCents  Int      @default(0)
+  availableBalanceCents Int?
+  lastSyncedAt         DateTime?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  transactions Transaction[]
+}
+
+// A Plaid Item = one linked bank login, which can expose multiple accounts.
+model PlaidItem {
+  id              String   @id @default(cuid())
+  itemId          String   @unique
+  accessToken     String
+  institutionName String?
+  /** transactionsSync cursor — lets sync pull only what changed since last time. */
+  cursor          String?
+  createdAt       DateTime @default(now())
+}
+
+// A fixed recurring monthly bill (rent, electric, a credit card minimum, etc).
+model Bill {
+  id          String   @id @default(cuid())
+  name        String
+  amountCents Int
+  dueDay      Int      // 1-31, day of month it's due
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// Singleton row holding the Fund/Savings split percentage applied to income
+// left over after bills are fully funded for the cycle.
+model SplitConfig {
+  id            String @id @default("singleton")
+  fundPercent   Int    @default(60)
+  savingsPercent Int   @default(40)
+  updatedAt     DateTime @updatedAt
+}
+
+// One row per "Log Income" tap. Records how that amount was divided.
+model IncomeLog {
+  id                  String   @id @default(cuid())
+  amountCents         Int
+  cycleKey            String   // "YYYY-MM" — the bill-funding cycle this income was applied to
+  billsAllocatedCents Int
+  fundAllocatedCents  Int
+  savingsAllocatedCents Int
+  loggedAt            DateTime @default(now())
+}
+
+model Category {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+
+  transactions Transaction[]
+  budget       CategoryBudget?
+}
+
+// Optional per-category monthly spending cap. Absent/null capCents = uncapped.
+model CategoryBudget {
+  id         String   @id @default(cuid())
+  categoryId String   @unique
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  capCents   Int?
+  updatedAt  DateTime @updatedAt
+}
+
+// Tracks that the user already saw (and can dismiss) the "raise your cap"
+// nudge for a given category + month, so it doesn't repeat every load.
+model NudgeDismissal {
+  id         String @id @default(cuid())
+  categoryId String
+  monthKey   String // "YYYY-MM" of the second consecutive over-cap month
+  dismissedAt DateTime @default(now())
+
+  @@unique([categoryId, monthKey])
+}
+
+model Transaction {
+  id                String   @id @default(cuid())
+  plaidTransactionId String? @unique
+  accountId         String
+  account           Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  merchantName      String?
+  description       String
+  amountCents        Int      // positive = money out (spend), negative = inflow, matches Plaid convention
+  date              DateTime
+  pending           Boolean  @default(false)
+  categoryId        String?
+  category          Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  categoryIsManual  Boolean  @default(false) // true once the user overrides the auto-tag
+  createdAt         DateTime @default(now())
+
+  @@index([date])
+  @@index([categoryId])
+}
